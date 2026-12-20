@@ -1,28 +1,11 @@
-# ── Stage 1: Build ────────────────────────────────────────────────────────────
-# Use a slim version of Java 21 (or your preferred version)
-FROM maven:3.9-eclipse-temurin-21 AS build
-
-# Set the working directory inside the container
+# Imagem do jogo Batalha Naval (Battleship2) - Ficha 6, tarefa D
+# Antes do build: mvn clean package
+# O maven-shade cria 2 jars em target/; usamos o fat jar (nome explícito).
+FROM eclipse-temurin:21-jre
 WORKDIR /app
-
-# Copy pom.xml first so Maven dependency layer is cached between builds
-COPY pom.xml .
-RUN mvn dependency:go-offline -q
-
-# Copy source and build the fat JAR (skipping tests for the image build)
-COPY src ./src
-RUN mvn clean package -DskipTests -q
-
-# ── Stage 2: Run ──────────────────────────────────────────────────────────────
-FROM eclipse-temurin:21-jre-alpine
-
-WORKDIR /app
-
-# Copy only the executable JAR from the build stage
-COPY --from=build /app/target/BattleshipGamePlayer-2.0.jar app.jar
-
-# Expose the REST server port (the port your server listens on)
-EXPOSE 8080
-
-# Runs the app, enabling assertions for better debugging
-ENTRYPOINT ["java", "-ea", "-jar", "app.jar"]
+ARG JAR_FILE=target/BattleshipGamePlayer-2.0.jar
+COPY ${JAR_FILE} app.jar
+RUN useradd --system --no-create-home battleship
+USER battleship
+# Jogo de consola: correr com  docker run -it --rm battleship-game:latest
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "/app/app.jar"]
