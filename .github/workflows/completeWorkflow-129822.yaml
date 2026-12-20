@@ -1,0 +1,178 @@
+# Ficha Laboratorial nº 6 (ES) — Tarefas F.2 / F.3: Pipeline Completa de CI/CD
+# Autor: Ricardo Paiva (LEI-129822)
+#
+# Executa sequencialmente sempre que há um push para o ramo main (ou via workflow_dispatch):
+#   1. Checkout do código
+#   2. Verificar dependências
+#   3. Compilar o projeto (mvn clean compile)
+#   4. Executar os testes unitários (mvn test)
+#   5. Validar a qualidade do código no SonarQube Cloud (Quality Gate)
+#   6. Construir a imagem Docker
+#   7. Publicar a imagem no Docker Hub
+#   8. Atualizar a documentação no GitHub Pages
+#
+# Secrets necessários no repositório:
+#   - SONAR_TOKEN
+#   - DOCKERHUB_USERNAME
+#   - DOCKERHUB_TOKEN
+
+name: Complete CI/CD Pipeline (129822)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: complete-workflow-129822-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: '21'
+  IMAGE_NAME: battleship-game
+
+jobs:
+  build-and-test:
+    name: 1-4. Checkout, Dependências, Compilação e Testes
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. Fazer checkout do código
+        uses: actions/checkout@v7
+
+      - name: Configurar JDK ${{ env.JAVA_VERSION }} (Temurin) com cache Maven
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: 2. Verificar dependências
+        run: |
+          mvn -B dependency:resolve dependency:resolve-plugins
+          mvn -B dependency:tree
+          mvn -B dependency:analyze
+
+      - name: 3. Compilar o projeto (mvn clean compile)
+        run: mvn -B clean compile
+
+      - name: 4. Executar os testes unitários (mvn test)
+        run: mvn -B test
+
+  sonarqube-quality-gate:
+    name: 5. SonarQube Cloud (Quality Gate)
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do código (histórico completo para análise SonarQube)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configurar JDK ${{ env.JAVA_VERSION }} (Temurin) com cache Maven
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: 5. Validar qualidade do código no SonarQube Cloud (Quality Gate)
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: >
+          mvn -B verify
+          org.sonarsource.scanner.maven:sonar-maven-plugin:sonar
+          -Dsonar.qualitygate.wait=true
+          -Dsonar.qualitygate.timeout=300
+
+  docker-build-and-push:
+    name: 6-7. Construir e Publicar Imagem Docker
+    needs: sonarqube-quality-gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v7
+
+      - name: Configurar JDK ${{ env.JAVA_VERSION }} (Temurin) com cache Maven
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Empacotar JAR executável para o Dockerfile
+        run: mvn -B clean package -DskipTests
+
+      - name: Configurar QEMU (multi-arquitetura)
+        uses: docker/setup-qemu-action@v4
+
+      - name: Configurar Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login no Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 6. Construir a imagem Docker
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:latest
+          cache-to: type=gha,mode=max
+
+      - name: 7. Publicar a imagem no Docker Hub
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+
+  github-pages:
+    name: 8. Atualizar Documentação no GitHub Pages
+    needs: docker-build-and-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v7
+
+      - name: Configurar JDK ${{ env.JAVA_VERSION }} (Temurin) com cache Maven
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Gerar site Maven (docs/site) e Javadoc (docs/apidocs)
+        run: |
+          mvn -B site
+          mvn -B javadoc:javadoc
+          APIDOCS_DIR="$(find target -type d -name apidocs -print -quit)"
+          rm -rf docs/apidocs
+          mkdir -p docs/apidocs
+          cp -r "${APIDOCS_DIR}/." docs/apidocs/
+
+      - name: Empacotar pasta docs para GitHub Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs
+
+      - name: 8. Publicar documentação no GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
