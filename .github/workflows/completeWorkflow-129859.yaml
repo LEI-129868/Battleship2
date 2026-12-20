@@ -1,0 +1,184 @@
+# Ficha 6 (ES), tarefa F.2/F.3 - Pipeline completa de CI/CD
+# Autor: Daniel Silva (LEI-129859)
+#
+# Corre em cada push para o main e executa, por esta ordem (cada job só arranca
+# se o anterior passar):
+#   1. checkout  2. verificar dependências  3. compilar  4. testes unitários
+#   5. Quality Gate no SonarQube Cloud  6. build da imagem Docker
+#   7. publicar a imagem no Docker Hub   8. atualizar a documentação no GitHub Pages
+#
+# Secrets necessários (Settings > Secrets and variables > Actions > Secrets):
+#   SONAR_TOKEN         - token do SonarQube Cloud (My Account > Security)
+#   DOCKERHUB_USERNAME  - utilizador do Docker Hub (já usado no docker-publish.yml)
+#   DOCKERHUB_TOKEN     - access token do Docker Hub (já usado no docker-publish.yml)
+# Variáveis opcionais (separador Variables), se os valores por omissão não servirem:
+#   SONAR_ORGANIZATION  - chave da organização no SonarQube Cloud
+#   SONAR_PROJECT_KEY   - chave do projeto no SonarQube Cloud
+
+name: Pipeline completa CI/CD (129859)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+# Evita duas execuções ao mesmo tempo a publicar imagem/documentação
+concurrency:
+  group: complete-workflow-129859-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: '21'
+  IMAGE_NAME: battleship-game
+
+jobs:
+  # ---------------------------------------------------------------- etapas 1-4
+  build-test:
+    name: Checkout, dependências, compilação e testes
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. Checkout do código
+        uses: actions/checkout@v7
+
+      - name: JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: 2. Verificar dependências
+        run: |
+          mvn -B dependency:resolve dependency:resolve-plugins
+          mvn -B dependency:tree
+          # Informativo: lista dependências com versões mais recentes disponíveis
+          mvn -B versions:display-dependency-updates
+
+      - name: 3. Compilar o projeto
+        run: mvn -B clean compile
+
+      - name: 4. Executar os testes unitários
+        run: mvn -B test
+
+      - name: Guardar relatórios dos testes
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------- etapa 5
+  quality-gate:
+    name: Quality Gate (SonarQube Cloud)
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (histórico completo, para o Sonar calcular o "new code")
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: 5. Análise + espera pelo Quality Gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        # O JaCoCo mede a cobertura dos testes para o Sonar (sem mexer no pom.xml).
+        # sonar.qualitygate.wait=true faz este passo falhar se o Quality Gate falhar.
+        run: >
+          mvn -B
+          org.jacoco:jacoco-maven-plugin:0.8.16:prepare-agent
+          verify
+          org.jacoco:jacoco-maven-plugin:0.8.16:report
+          org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar
+          -Dsonar.host.url=https://sonarcloud.io
+          -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'lei-129868' }}
+          -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'LEI-129868_Battleship2' }}
+          -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
+          -Dsonar.qualitygate.wait=true
+          -Dsonar.qualitygate.timeout=300
+
+  # ---------------------------------------------------------------- etapas 6-7
+  docker:
+    name: Construir e publicar a imagem Docker
+    needs: quality-gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v7
+
+      - name: JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Gerar o jar (o Dockerfile copia target/BattleshipGamePlayer-2.0.jar)
+        run: mvn -B clean package -DskipTests
+
+      - name: QEMU (para a variante arm64, Macs com Apple Silicon)
+        uses: docker/setup-qemu-action@v4
+
+      - name: Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login no Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 6-7. Construir a imagem e publicá-la no Docker Hub
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+  # ---------------------------------------------------------------- etapa 8
+  pages:
+    name: Atualizar a documentação no GitHub Pages
+    needs: docker
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # para fazer commit da pasta docs/
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v7
+
+      - name: JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Gerar o site do projeto (mvn site -> docs/site, configurado no pom.xml)
+        # O docs/index.html (página feita a partir do README) não é tocado.
+        run: mvn -B site
+
+      - name: Gerar o javadoc em docs/apidocs
+        run: |
+          mvn -B javadoc:javadoc
+          rm -rf docs/apidocs
+          mkdir -p docs/apidocs
+          cp -r target/reports/apidocs/. docs/apidocs/
+
+      - name: 8. Publicar (commit da pasta docs/ no main)
+        uses: stefanzweifel/git-auto-commit-action@v7
+        with:
+          commit_message: "docs: atualizar GitHub Pages (pipeline completa) [skip ci]"
+          file_pattern: docs/
