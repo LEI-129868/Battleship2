@@ -1,0 +1,88 @@
+name: Complete CI/CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:   # permite correr à mão no separador Actions
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0   # necessário para o Sonar
+
+      - name: Instalar JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'   # ajustar à versão do pom.xml
+          cache: maven
+
+      - name: Verificar dependências
+        run: mvn -B dependency:resolve
+
+      - name: Compilar
+        run: mvn -B clean compile
+
+      - name: Testes unitários
+        run: mvn -B test
+
+      - name: Quality Gate (SonarQube Cloud) + gerar jar
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: >
+          mvn -B verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar
+          -Dsonar.qualitygate.wait=true
+          -Dsonar.qualitygate.timeout=300
+
+      - name: Login no Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Construir e publicar imagem Docker
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/battleship-game:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/battleship-game:${{ github.sha }}
+
+      - name: Gerar documentação (site + javadoc)
+        run: |
+          mkdir -p /tmp/custom
+          [ -f docs/index.html ] && cp docs/index.html /tmp/custom/index.html || true
+          mvn -B site javadoc:javadoc -Dmaven.javadoc.failOnError=false
+          mkdir -p public
+          cp -r docs/. public/
+          [ -d target/reports/apidocs ] && cp -r target/reports/apidocs public/apidocs || true
+          [ -f /tmp/custom/index.html ] && cp /tmp/custom/index.html public/index.html || true
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+
+  deploy-pages:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
