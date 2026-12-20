@@ -199,7 +199,7 @@ A imagem do jogo é publicada automaticamente no Docker Hub pelo workflow [`dock
 | Membro | D.4 — contentor executado no Docker Desktop |
 |---|---|
 | Francisco Silva (129868) | [screenshot](evidencias/D4_129868_contentor_a_correr.png) |
-| Ricardo Paiva (129822) | _por adicionar_ |
+| Ricardo Paiva (129822) | [screenshot](evidencias/D4_129822_contentor_a_correr.png) |
 | Tomás Costa (129836) | _por adicionar_ |
 | Daniel Silva (129859) | _por adicionar_ |
 
