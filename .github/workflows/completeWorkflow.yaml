@@ -1,0 +1,117 @@
+# Ficha 6, tarefa F.2 - pipeline completa de CI/CD
+# Em cada push para main, por esta ordem (num só job; se uma etapa falha, as seguintes não correm):
+#   checkout -> dependências -> compile -> test -> SonarQube Cloud (Quality Gate)
+#   -> build da imagem Docker -> push para o Docker Hub -> GitHub Pages
+# Secrets: DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, SONAR_TOKEN
+# Settings > Pages > Source: "GitHub Actions"
+
+name: Complete CI/CD pipeline
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: complete-pipeline
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      # 1. Checkout (histórico completo para o SonarQube)
+      - name: Checkout do código
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: JDK 21 (Temurin) com cache Maven
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # 2. Verificar dependências
+      - name: Verificar dependências
+        run: |
+          mvn -B dependency:resolve
+          mvn -B dependency:tree
+          mvn -B dependency:analyze
+
+      # 3. Compilar
+      - name: Compilar (mvn clean compile)
+        run: mvn -B clean compile
+
+      # 4. Testes unitários
+      - name: Testes unitários (mvn test)
+        run: mvn -B test
+
+      # 5. SonarQube Cloud + Quality Gate (verify corre os testes com JaCoCo e gera o fat jar)
+      - name: SonarQube Cloud + Quality Gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: >
+          mvn -B verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar
+          -Dsonar.qualitygate.wait=true
+
+      # 6. Construir a imagem Docker (amd64 + arm64)
+      - name: QEMU (variante arm64)
+        uses: docker/setup-qemu-action@v4
+
+      - name: Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login no Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Construir a imagem Docker
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/battleship-game:latest
+          cache-to: type=gha,mode=max
+
+      # 7. Publicar no Docker Hub
+      - name: Publicar a imagem no Docker Hub
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/battleship-game:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/battleship-game:${{ github.sha }}
+          cache-from: type=gha
+
+      # 8. Atualizar o GitHub Pages (docs/index.html + docs/site + docs/apidocs)
+      - name: Gerar site Maven e javadoc
+        run: |
+          mvn -B site
+          mvn -B javadoc:javadoc
+          rm -rf docs/apidocs
+          cp -r "$(find target -type d -name apidocs -print -quit)" docs/apidocs
+
+      - name: Empacotar a pasta docs para o Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs
+
+      - name: Publicar no GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
