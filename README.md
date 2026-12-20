@@ -174,6 +174,37 @@ mvn test
 
 ---
 
+<a id="docker-hub"></a>
+## 🐳 Docker Hub — Ficha 6, parte D
+
+A imagem do jogo é publicada automaticamente no Docker Hub pelo workflow [`docker-publish.yml`](.github/workflows/docker-publish.yml) (e também pela pipeline [`completeWorkflow.yaml`](.github/workflows/completeWorkflow.yaml)) a cada push para `main`, para `linux/amd64` e `linux/arm64`.
+
+- **Imagem:** [`lei129868/battleship-game`](https://hub.docker.com/r/lei129868/battleship-game)
+- **Executar:**
+  ```bash
+  docker pull lei129868/battleship-game:latest
+  docker run -it --rm lei129868/battleship-game:latest
+  ```
+  O jogo é de consola, por isso a opção `-it` é obrigatória.
+
+> **Nota sobre a conta do Docker Hub:** o guião indica que a conta deve ser criada pelo elemento que criou o repositório na Ficha 1 (Tomás Costa, 129836). Como o Tomás não conseguiu criar a conta, a conta `lei129868` foi criada por Francisco Silva (129868), dono do repositório Battleship2, que configurou também os secrets `DOCKERHUB_USERNAME` e `DOCKERHUB_TOKEN`.
+
+### Evidências
+
+| Evidência | Imagem |
+|---|---|
+| D.3 — Workflow "Docker - publicar imagem" concluído com sucesso | [ver](evidencias/D3_workflow_docker_publish.png) |
+| D.3 — Tags `latest` e SHA no Docker Hub (amd64 + arm64) | [ver](evidencias/D3_dockerhub_tags.png) |
+
+| Membro | D.4 — contentor executado no Docker Desktop |
+|---|---|
+| Francisco Silva (129868) | [screenshot](evidencias/D4_129868_contentor_a_correr.png) |
+| Ricardo Paiva (129822) | _por adicionar_ |
+| Tomás Costa (129836) | _por adicionar_ |
+| Daniel Silva (129859) | _por adicionar_ |
+
+---
+
 <a id="contributing"></a>
 ## 🤝 Contributing
 Contributions are what make the open-source community such an amazing place to learn, inspire, and create.
